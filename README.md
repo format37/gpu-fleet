@@ -150,6 +150,23 @@ aggregate active rate: 74,500 cand/s   (workers online: 4/4)
 A worker that misses heartbeats for 120 s is marked `offline` and its batch
 requeues automatically — workers are fully dynamic, start/stop anytime.
 
+### Removing stale workers
+
+Offline workers stay in the registry (and on `/stats`) until removed — tear a VPS
+down and its `<host>-gpuN` entries linger. Drop them from the server host:
+
+```bash
+# sweep every offline/stale (>120s) worker in one go:
+sudo docker exec -e FLEET_STATE_DIR=/state fleet-server python3 fleetctl.py worker-remove --all-offline
+# or name specific ones:
+sudo docker exec -e FLEET_STATE_DIR=/state fleet-server python3 fleetctl.py worker-remove <host>-gpu0 <host>-gpu1
+```
+
+Any batch still leased to a removed worker is requeued immediately (it doesn't
+wait out the lease). `worker-remove` only touches the registry — hits/jobs are
+untouched. Harmless to run against an online worker, but it'll just re-register
+on its next heartbeat, so only remove ones you've actually stopped.
+
 ### Deploying without Docker (bare-metal / nohup)
 
 For a VPS with **no Docker** (just the NVIDIA driver). `worker.py` is pure Python
