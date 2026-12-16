@@ -236,7 +236,11 @@ class Fleet:
         status = msg.get("status", "idle")
         batch_id = msg.get("batch_id")
         with self.lock:
-            fields = {"status": status}
+            # a heartbeat proves liveness — restore state='online' so the reaper's
+            # offline flip (90 s silence) self-heals on the next heartbeat. Without
+            # this, a cold-cache worker (data download > 90 s before its first
+            # heartbeat) stays 'offline' forever despite working fine.
+            fields = {"status": status, "state": "online"}
             if "blocked" in msg:
                 fields["blocked"] = str(msg["blocked"])[:200]
             if "selftest" in msg:
