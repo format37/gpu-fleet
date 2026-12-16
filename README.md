@@ -20,12 +20,21 @@ anytime; a dead worker's batch requeues and the next claimant resumes from the
 last reported chunk boundary (`resume_ci`). At-least-once execution; duplicate
 hits are deduped at export.
 
+**Production server (since 2026-12-16): https://gpu.latentstate.dev** — Docker
+container `fleet-server` on the personal VPS (`~/gpu-fleet-server/`, compose in
+`server/`, Caddy auto-TLS, state in `server/state/` there: fleet.db, token 600,
+hits/, image tarball). Local workers on pc point at it via
+`FLEET_SERVER_URL=https://gpu.latentstate.dev`. Admin on the VPS:
+`sudo docker exec -e FLEET_STATE_DIR=/state fleet-server python3 fleetctl.py …`.
+**Never run the local server while the VPS one is up** (two schedulers = double
+leases); local `run_server.sh` = dev/fallback only.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `build_fat.sh` | multi-arch build (sm_61…sm_90 + PTX) → `build/enum_fat`, copied to `worker/enum` |
-| `server/fleet_server.py` | job/batch server (stdlib + sqlite WAL). Start: `server/run_server.sh` |
+| `server/fleet_server.py` | job/batch server (stdlib + sqlite WAL). Prod: VPS container; local dev: `server/run_server.sh` |
 | `server/fleetctl.py` | admin CLI (jobs, workers, stats, hit export) |
 | `server/state/` | `fleet.db`, `token` (600), `hits/<job>/<batch>__<worker>.bin` (600), `image/` (tarball), `server.log` |
 | `worker/` | Dockerfile + `worker.py` + `run_local.sh` (local) + `start_worker.sh` (any machine) + `publish_image.sh` |
@@ -66,9 +75,11 @@ and `fleetctl hits-export` resolves address+balance exactly like `enum_main.cu`.
 ```bash
 cd .../weakkey-hunt/gpu-fleet
 bash build_fat.sh                       # once (or after src changes)
-bash server/run_server.sh               # job server :8377
+# prod server = the VPS (https://gpu.latentstate.dev) — skip the local one unless dev/fallback
+bash server/run_server.sh               # dev/fallback only: local job server :8377
 cd worker && docker build -t gpufleet:latest . && cd ..
-bash worker/run_local.sh start 1 2      # one worker per GPU index (4090=0, 1080Ti=1,2)
+FLEET_SERVER_URL=https://gpu.latentstate.dev bash worker/run_local.sh start 1 2   # workers → VPS server
+bash worker/run_local.sh status|logs 1|stop 1
 bash worker/run_local.sh status|logs 1|stop 1
 ```
 
@@ -120,11 +131,15 @@ straddling-batch `--resume-to` makes checkpoint import exact (no rework).
 
 ## Operational notes
 
-- Server runs under nohup (`run_server.sh`); for boot persistence add a systemd
-  unit or put it in your boot script. Workers are `--restart unless-stopped`.
+- Server: prod = Docker container on the VPS (`restart: unless-stopped`, state in
+  `~/gpu-fleet-server/server/state/` there); dev = nohup (`run_server.sh`).
+  Never run both. Workers are `--restart unless-stopped`.
 - Only ONE process should enumerate a given job space: the fleet replaces
   `gpu-enum/run/04_run_illbloom.sh` single-process runs (don't run both).
-- Public-internet workers: put the server behind TLS (Caddy) or a tunnel
-  (Tailscale/SSH); the bearer token alone is not confidential on plain HTTP.
+- Public-internet workers: prod server is behind Caddy TLS at
+  https://gpu.latentstate.dev (Range streaming verified); tunnels/Tailscale are
+  only for a self-hosted dev server. Inside the server container always run
+  `fleetctl.py` with `-e FLEET_STATE_DIR=/state` and pass `hits-export --out`
+  under `/state` (the in-image default path is ephemeral).
 - Rebuild the image after editing `worker.py` or the binary; `run_local.sh
   restart <idx>` picks it up. VPS image transfer: `docs/vps.md`.

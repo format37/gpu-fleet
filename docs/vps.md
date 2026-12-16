@@ -5,14 +5,20 @@ ports on the VPS needed beyond what you already allow). One container = one GPU.
 
 ## 0. Make the server reachable
 
-The server listens on `:8377` (plain HTTP + bearer token). Options, best first:
+**Since 2026-12-16 the production server is public**: `https://gpu.latentstate.dev`
+(Caddy auto-TLS on the personal VPS, container `fleet-server:8377` over
+`mcp-shared`, no published ports). A rental needs ONLY:
 
-1. **Tailscale** (recommended): join both machines to your tailnet, run the worker
-   with `FLEET_SERVER=http://<server-tailnet-ip>:8377`. Encrypted, no port forwards.
-2. **SSH reverse tunnel** from the VPS: `ssh -R 8377:127.0.0.1:8377 user@server`
-   then `FLEET_SERVER=http://127.0.0.1:8377` (keepalive via `ServerAliveInterval`).
-3. **Port forward** + Caddy TLS in front (token still required; plain HTTP on the
-   open internet is acceptable only short-term — the token is the only secret).
+```bash
+./start_worker.sh --server https://gpu.latentstate.dev --token <t> --gpu all
+```
+
+No VPN, no repo, no rebuild — the image comes from Hub pull or the server's
+`/v1/image` tarball fallback. Token = the contents of `server/state/token`
+on the server host (copy it out securely; rotate = regenerate + restart workers).
+
+*Historical (self-hosted/dev server only):* Tailscale (`FLEET_SERVER=http://<tailnet-ip>:8377`),
+SSH reverse tunnel (`ssh -R 8377:127.0.0.1:8377 user@server`), or port forward + Caddy.
 
 ## 1. Get the worker onto the VPS
 
@@ -20,9 +26,9 @@ Preferred — one script handles image + container (copy `worker/start_worker.sh
 to the VPS, or clone the private repo `format37/gpu-fleet`):
 
 ```bash
-# on the VPS (NVIDIA driver + nvidia-container-toolkit required; CUDA toolkit NOT):
-./start_worker.sh --server http://<server>:8377 \
-    --token-file ./token --gpu all --id-prefix fleet-vps1
+# on the rental (NVIDIA driver + nvidia-container-toolkit required; CUDA toolkit NOT):
+./start_worker.sh --server https://gpu.latentstate.dev \
+    --token <t> --gpu all --id-prefix fleet-vps1
 ```
 
 Image resolution inside `start_worker.sh`: local → `docker pull format37/gpufleet:latest`

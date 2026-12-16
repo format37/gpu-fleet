@@ -2,10 +2,12 @@
 #   - container_name = Caddy target (fleet-server:8377 over mcp-shared)
 #   - NO published ports (Caddy reaches it over the shared network)
 #   - restart: unless-stopped
-# Host layout expected:
-#   ~/gpu-fleet-server/{docker-compose.yml,Dockerfile,fleet_*.py}
-#   ~/gpu-fleet-server/data/{target_db.bin,row_offsets.bin,bip39-english.txt[,funded_by_address.tsv]}
-#   ~/gpu-fleet-server/state/  (fleet.db, token, hits/, image/ — copied from the old server or recreated)
+# Host layout (paths below are RELATIVE to this dir — on the VPS repo root is
+# ~/gpu-fleet-server, so compose lives in its server/ subdir):
+#   <repo>/server/{docker-compose.yml,Dockerfile,fleet_*.py}
+#   <repo>/server/data/{target_db.bin,row_offsets.bin,bip39-english.txt[,funded_by_address.tsv]}
+#   <repo>/server/state/  (fleet.db, token, hits/, image/ — copied from the old server or recreated)
+# Live prod instance: VPS ~/gpu-fleet-server/server/ → https://gpu.latentstate.dev
 services:
   fleet-server:
     build: .
