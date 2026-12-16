@@ -1,0 +1,9 @@
+# build artifacts (regenerate: build_fat.sh; docker build context: worker/)
+build/
+worker/enum
+# runtime state (db, tokens, hits, image tarballs, logs)
+server/state/
+worker/cache/
+__pycache__/
+*.pyc
+*.log
