@@ -43,15 +43,16 @@ run_one() {
     mkdir -p "$cache"
     # CUDA_VISIBLE_DEVICES pins enum to this physical GPU (seen as device 0);
     # FLEET_DEVICE=idx points the worker's nvidia-smi VRAM queries at the same card.
-    CUDA_VISIBLE_DEVICES="$idx" \
-    FLEET_DEVICE="$idx" \
-    FLEET_SERVER="$FLEET_SERVER" \
-    FLEET_WORKER_ID="$name" \
-    FLEET_CACHE_DIR="$cache" \
-    FLEET_ENUM="$ENUM" \
-    ${FLEET_TOKEN:+FLEET_TOKEN="$FLEET_TOKEN"} \
-    ${FLEET_TOKEN:-FLEET_TOKEN_FILE="$FLEET_TOKEN_FILE"} \
-        nohup python3 -u worker.py >>"$logf" 2>&1 &
+    # (env set via `export` inside a subshell — assignments built by shell
+    # expansion are NOT honored as assignments, they become the command name.)
+    (
+        export CUDA_VISIBLE_DEVICES="$idx" FLEET_DEVICE="$idx" \
+               FLEET_SERVER="$FLEET_SERVER" FLEET_WORKER_ID="$name" \
+               FLEET_CACHE_DIR="$cache" FLEET_ENUM="$ENUM"
+        if [ -n "$FLEET_TOKEN" ]; then export FLEET_TOKEN="$FLEET_TOKEN"
+        else export FLEET_TOKEN_FILE="$FLEET_TOKEN_FILE"; fi
+        exec nohup python3 -u worker.py >>"$logf" 2>&1
+    ) &
     echo $! >"$pidf"
     echo "started $name on GPU $idx (pid $(cat "$pidf")) — log: $logf"
 }
