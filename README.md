@@ -226,6 +226,11 @@ straddling-batch `--resume-to` makes checkpoint import exact (no rework).
 - Server: prod = Docker container on the VPS (`restart: unless-stopped`, state in
   `~/gpu-fleet-server/server/state/` there); dev = nohup (`run_server.sh`).
   Never run both. Workers are `--restart unless-stopped`.
+  Redeploy after server code changes: `cd ~/gpu-fleet-server && git pull &&
+  cd server && sudo docker compose up --build -d` — the code is baked into the
+  image (`build: .`, so a plain restart would NOT pick it up), while state/data
+  are bind-mounted and survive. The bounce takes seconds: workers retry with
+  backoff, leases + in-flight batches persist in the sqlite state.
 - Only ONE process should enumerate a given job space: the fleet replaces
   `gpu-enum/run/04_run_illbloom.sh` single-process runs (don't run both).
 - Public-internet workers: prod server is behind Caddy TLS at
