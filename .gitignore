@@ -1,6 +1,6 @@
-# build artifacts (regenerate: build_fat.sh; docker build context: worker/)
+# build artifacts (regenerate: build_fat.sh). worker/enum is committed (prebuilt,
+# multi-arch) so bare-metal/no-Docker clones work without a CUDA toolchain.
 build/
-worker/enum
 # runtime state (db, tokens, hits, image tarballs, logs)
 server/state/
 worker/cache/

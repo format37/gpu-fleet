@@ -37,7 +37,7 @@ leases); local `run_server.sh` = dev/fallback only.
 | `server/fleet_server.py` | job/batch server (stdlib + sqlite WAL). Prod: VPS container; local dev: `server/run_server.sh` |
 | `server/fleetctl.py` | admin CLI (jobs, workers, stats, hit export) |
 | `server/state/` | `fleet.db`, `token` (600), `hits/<job>/<batch>__<worker>.bin` (600), `image/` (tarball), `server.log` |
-| `worker/` | Dockerfile + `worker.py` + `run_local.sh` (local) + `start_worker.sh` (any machine) + `publish_image.sh` |
+| `worker/` | `worker.py` + prebuilt `enum` (committed) + `run_nohup.sh` (bare-metal) + Dockerfile + `run_local.sh`/`start_worker.sh` (Docker) + `publish_image.sh` |
 | `docs/vps.md` | renting GPUs: image distribution, run command, key-hygiene rules |
 
 ## Deploying a new GPU (any machine: LAN or VPS)
@@ -149,6 +149,44 @@ aggregate active rate: 74,500 cand/s   (workers online: 4/4)
 
 A worker that misses heartbeats for 120 s is marked `offline` and its batch
 requeues automatically — workers are fully dynamic, start/stop anytime.
+
+### Deploying without Docker (bare-metal / nohup)
+
+For a VPS with **no Docker** (just the NVIDIA driver). `worker.py` is pure Python
+stdlib and only drives the prebuilt `enum` binary — no CUDA toolkit, no `pip`, no
+build step. The `enum` binary **is committed** (`worker/enum`, fat multi-arch
+sm_61…sm_90 + PTX), so a plain `git clone` has everything the worker needs; the
+3 data files download from the server automatically on first run.
+
+**Prerequisites on the new machine**: `python3`, `nvidia-smi` + the NVIDIA driver.
+That's all (the CUDA runtime is statically linked into `enum`; `libcuda` comes
+from the driver). The box must be **x86-64 Linux** (that's the committed binary's
+arch).
+
+```bash
+git clone <this-repo> && cd gpu-fleet/worker
+chmod +x enum run_nohup.sh
+echo '<worker-token>' > token       # or: FLEET_TOKEN=... below
+                                    # token: sudo docker exec fleet-server cat /state/token
+./run_nohup.sh start 0              # one GPU; multi-GPU: start 0 1 2
+```
+
+Defaults: server `https://gpu.latentstate.dev`, token read from `./token`, cache
++ logs under `~/.cache/gpufleet/`. Override inline, e.g.
+`FLEET_SERVER=http://host:8377 FLEET_TOKEN=9f19…e50d ./run_nohup.sh start 0`.
+
+```bash
+./run_nohup.sh logs 0     # tail -f — wait for "registered as ..." then a batch claim
+./run_nohup.sh status
+./run_nohup.sh stop 0     # graceful SIGTERM: batch requeues, chunk progress saved
+```
+
+Verify it joined the same way as Docker workers (curl `/v1/status` or the `/stats`
+page above). `run_nohup.sh` pins each process to one physical GPU via
+`CUDA_VISIBLE_DEVICES`, so multi-GPU works like the Docker path.
+
+> nohup survives logout but **not a reboot**. For reboot persistence (the
+> equivalent of Docker's `--restart unless-stopped`) wrap it in a systemd unit.
 
 Publishing a new image version (after code/binary changes):
 
