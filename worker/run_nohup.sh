@@ -7,8 +7,8 @@
 # `enum` binary next to this script (copy worker/enum + worker/worker.py over,
 # or run ../build_fat.sh on an x86-64 box with the CUDA toolkit).
 #
-#   ./run_nohup.sh start [gpu-index ...]   # default: GPU 0
-#   ./run_nohup.sh stop  [gpu-index ...]   # default: all started here
+#   ./run_nohup.sh start [gpu-index ...|all]   # default: GPU 0; "all" = every visible GPU
+#   ./run_nohup.sh stop  [gpu-index ...]       # default: all started here
 #   ./run_nohup.sh status
 #   ./run_nohup.sh logs <gpu-index>
 #
@@ -74,7 +74,13 @@ case "${1:-}" in
         command -v nvidia-smi >/dev/null || { echo "nvidia-smi not found — no NVIDIA driver?"; exit 1; }
         [ -x "$ENUM" ] || { echo "enum binary missing/not executable at $ENUM"; exit 1; }
         [ -n "$FLEET_TOKEN" ] || [ -f "$FLEET_TOKEN_FILE" ] || { echo "no token: set FLEET_TOKEN or put it at $FLEET_TOKEN_FILE"; exit 1; }
-        shift; gpus=("${@:-0}")
+        shift
+        if [ "${1:-0}" = "all" ]; then
+            mapfile -t gpus < <(nvidia-smi --query-gpu=index --format=csv,noheader | tr -d ' ')
+            [ "${#gpus[@]}" -gt 0 ] || { echo "no GPUs visible (nvidia-smi)"; exit 1; }
+        else
+            gpus=("${@:-0}")
+        fi
         for g in "${gpus[@]}"; do run_one "$g"; done ;;
     stop)
         shift

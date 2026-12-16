@@ -168,7 +168,9 @@ git clone <this-repo> && cd gpu-fleet/worker
 chmod +x enum run_nohup.sh
 echo '<worker-token>' > token       # or: FLEET_TOKEN=... below
                                     # token: sudo docker exec fleet-server cat /state/token
-./run_nohup.sh start 0              # one GPU; multi-GPU: start 0 1 2
+./run_nohup.sh start 0              # one GPU (index 0)
+./run_nohup.sh start 0 1 2          # specific GPUs
+./run_nohup.sh start all            # every GPU nvidia-smi sees
 ```
 
 Defaults: server `https://gpu.latentstate.dev`, token read from `./token`, cache
