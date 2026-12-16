@@ -22,7 +22,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fleet_common as fc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STATE = os.path.join(HERE, "state")
+# FLEET_STATE_DIR lets the VPS container point fleetctl at the mounted /state
+# (inside the image HERE=/srv/fleet has no state/ — the bind mount is /state).
+STATE = os.environ.get("FLEET_STATE_DIR") or os.path.join(HERE, "state")
 
 
 def db():
