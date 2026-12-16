@@ -49,6 +49,19 @@ done
 [ -n "$TOKEN" ] || [ -n "$TOKEN_FILE" ] || { echo "need --token / --token-file (or FLEET_TOKEN)" >&2; exit 2; }
 command -v docker >/dev/null || { echo "docker not found" >&2; exit 1; }
 
+# ---- nvidia runtime preflight ----
+# Containers only see GPUs when the nvidia runtime is registered with docker
+# (start_worker passes --gpus device=N, which needs it regardless of the
+# daemon's default-runtime). Without it the worker crash-loops inside the
+# container with "FATAL: no GPU visible at device 0" — fail here instead.
+if ! docker info 2>/dev/null | grep -qi nvidia; then
+    echo "ERROR: docker has no nvidia runtime registered — containers would see no GPU" >&2
+    echo "       (the worker would crash-loop: 'FATAL: no GPU visible at device 0')." >&2
+    echo "       Fix: install nvidia-container-toolkit, then:" >&2
+    echo "         sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker" >&2
+    exit 1
+fi
+
 # ---- GPU selection ----
 if command -v nvidia-smi >/dev/null 2>&1; then
     ALL_GPUS=$(nvidia-smi --query-gpu=index --format=csv,noheader | tr -d ' ')
@@ -96,6 +109,7 @@ for idx in $GPUS; do
     name="${ID_PREFIX}-gpu${idx}"
     cache="$CACHE_ROOT/gpu${idx}"
     RUN=(docker run -d --name "$name" --restart unless-stopped
+         --gpus "device=$idx"
          --add-host host.docker.internal:host-gateway
          -e NVIDIA_VISIBLE_DEVICES="$idx" -e FLEET_DEVICE=0
          -e FLEET_SERVER="$SERVER" -e FLEET_WORKER_ID="$name"
@@ -117,5 +131,9 @@ for idx in $GPUS; do
 done
 
 if [ "$DRY" = 0 ]; then
-    echo "done. Check with the server admin: python3 server/fleetctl.py workers"
+    TOK_HINT=${TOKEN:-<TOKEN>}
+    echo "done. Verify it joined — the log must reach 'registered as ...' + a claim:"
+    echo "  docker logs -f $name"
+    echo "  curl -s -H \"Authorization: Bearer $TOK_HINT\" $SERVER/v1/status   # or open $SERVER/stats"
+    echo "note: server/fleetctl.py reads the SERVER state db — only meaningful on the server host."
 fi

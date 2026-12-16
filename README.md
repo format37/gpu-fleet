@@ -46,17 +46,109 @@ Everything ships as the Docker image **`format37/gpufleet`** (Docker Hub, privat
 plus an account-free fallback tarball served by the fleet server itself
 (`GET /v1/image`, token-gated — every worker must reach the server anyway).
 
+**Prerequisites on the new machine**: docker + NVIDIA driver +
+**nvidia-container-toolkit registered with docker** (no CUDA toolkit needed).
+Verify first:
+
 ```bash
-# on the new machine (docker + nvidia-container-toolkit, no CUDA toolkit needed):
-./worker/start_worker.sh --server http://SERVER:8377 \
-    --token-file /path/to/server/state/token --gpu all        # or --gpu 0 / --gpu 0,1
+docker info | grep -i nvidia      # must list an "nvidia" runtime
+```
+
+If that prints nothing, containers see **no GPU at all** and the worker
+crash-loops with `FATAL: no GPU visible at device 0` before it ever registers —
+the #1 deploy failure. Fix (Ubuntu/Debian):
+
+```bash
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor \
+    -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list |
+    sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' |
+    sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+```
+
+Then start one worker per GPU. Prod server is `https://gpu.latentstate.dev`;
+the token is the server's `state/token` (admin reads it on the VPS:
+`sudo docker exec fleet-server cat /state/token`):
+
+```bash
+./worker/start_worker.sh --server https://gpu.latentstate.dev \
+    --token "$FLEET_TOKEN" --gpu all          # or --gpu 0 / --gpu 0,1
+# --token-file /path/to/token also works (mounted read-only; keeps the token
+# out of `docker inspect` and shell history).  Self-hosted dev server:
+# --server http://SERVER:8377
 ```
 
 `start_worker.sh` resolves the image in order: already local → `docker pull`
 (Docker Hub; needs `docker login` once for the private repo) → fleet-server
 tarball + auto-retag. Then it runs one container per selected GPU
-(`--restart unless-stopped`, persistent cache dir, token mounted read-only so it
-stays out of `docker inspect`). Watch: `docker logs -f <name>-gpu0`.
+(`--gpus device=N`, `--restart unless-stopped`, persistent cache dir). It
+preflights the nvidia runtime and refuses to start with a pointer to the fix
+above if the toolkit isn't registered.
+
+### Worked example (mock session — new node with one 1080 Ti)
+
+```console
+$ ./worker/start_worker.sh --server https://gpu.latentstate.dev --token 9f19…e50d --gpu all
+image: format37/gpufleet:latest not local — trying docker pull ...
+  pulled from registry
+started node-gpu0 on GPU 0 — watch: docker logs -f node-gpu0
+done. Verify it joined — the log must reach 'registered as ...' + a claim: ...
+```
+
+Worker names are `<hostname>-gpu<N>` (`--id-prefix` overrides). Within a minute
+the container log (data files are ~1 GB total, sha256-verified, cached) must
+look like this:
+
+```console
+$ docker logs -f node-gpu0
+2026-12-16T14:31:03 registered as node-gpu0 on https://gpu.latentstate.dev — gpu=NVIDIA GeForce GTX 1080 Ti cap=6.1 vram=11264MiB
+2026-12-16T14:31:05 fetching target_db.bin (537,554,740 bytes) ...
+2026-12-16T14:32:41   target_db.bin: ok
+2026-12-16T14:32:41 fetching row_offsets.bin (479,198,520 bytes) ...
+2026-12-16T14:34:02   row_offsets.bin: ok
+2026-12-16T14:34:02 fetching bip39-english.txt (13,116 bytes) ...
+2026-12-16T14:34:02   bip39-english.txt: ok
+2026-12-16T14:34:02 running device selftest gate (scalar+illbloom+coldcard) ...
+2026-12-16T14:34:35 selftest: ok
+2026-12-16T14:34:35 entering claim loop
+2026-12-16T14:34:47 batch 4091 job=ilb128 ci=[1,098,169,450,496 .. 1,098,437,885,952) mode=illbloom attempt=1
+```
+
+Anything else is a problem you can read off the log: `FATAL: no GPU visible at
+device 0` on a restart loop → nvidia runtime not registered (prerequisites
+above); `FATAL: register failed: 401` → wrong token; `selftest: FAIL/blocked`
+→ VRAM occupied (e.g. ollama) — the worker auto-re-gates every 5 min.
+
+### Verifying a worker joined — and the fleetctl trap
+
+`server/fleetctl.py` reads the **server's state db directly** (it has no HTTP
+mode), so it only shows real data **on the server host** — inside the VPS
+container. Run from a worker machine it reads that machine's own (empty)
+`server/state/fleet.db` and prints `workers online: 0/0` even when the worker
+is mining happily. Check from anywhere with one of:
+
+```console
+# 1. any machine, with the token:
+$ curl -s -H "Authorization: Bearer $TOK" https://gpu.latentstate.dev/v1/status \
+    | jq '.workers[] | {worker_id, state, status, rate}'
+{"worker_id": "fleet-gpu0", "state": "online", "status": "working", "rate": 66400.0}
+{"worker_id": "node-gpu0",  "state": "online", "status": "working", "rate": 8100.0}
+
+# 2. browser: https://gpu.latentstate.dev/stats  (paste the token once)
+
+# 3. on the VPS, inside the server container:
+$ sudo docker exec -e FLEET_STATE_DIR=/state fleet-server python3 fleetctl.py workers
+aggregate active rate: 74,500 cand/s   (workers online: 4/4)
+  worker fleet-gpu0          online   working  batch=33   rate=66,400/s vram_free=1,073MiB selftest=ok ... gpu=NVIDIA GeForce RTX 4090 cap=8.9
+  worker fleet-gpu1          online   working  batch=27   rate=8,120/s  vram_free=10,648MiB selftest=ok ... gpu=NVIDIA GeForce GTX 1080 Ti cap=6.1
+  worker fleet-gpu2          online   working  batch=28   rate=8,150/s  vram_free=10,648MiB selftest=ok ... gpu=NVIDIA GeForce GTX 1080 Ti cap=6.1
+  worker node-gpu0           online   working  batch=4091 rate=8,100/s  vram_free=10,648MiB selftest=ok ... gpu=NVIDIA GeForce GTX 1080 Ti cap=6.1
+```
+
+A worker that misses heartbeats for 120 s is marked `offline` and its batch
+requeues automatically — workers are fully dynamic, start/stop anytime.
 
 Publishing a new image version (after code/binary changes):
 
