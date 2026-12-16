@@ -7,3 +7,4 @@ worker/cache/
 __pycache__/
 *.pyc
 *.log
+ops/notify_state.json
