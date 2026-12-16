@@ -164,6 +164,33 @@ def cmd_requeue(args):
     print(f"batch {args.batch_id}: {cur.rowcount} row requeued")
 
 
+def cmd_worker_remove(args):
+    con = db()
+    now = int(time.time())
+    if args.all_offline:
+        rows = con.execute(
+            "SELECT worker_id FROM workers WHERE state!='online' OR last_seen IS NULL OR last_seen < ?",
+            (now - 120,)).fetchall()
+        ids = [r["worker_id"] for r in rows]
+        if not ids:
+            return print("no offline workers")
+    else:
+        ids = args.worker_id
+        if not ids:
+            return print("give worker ids, or --all-offline")
+    # free any batches still leased to these workers so they requeue immediately
+    freed = 0
+    removed = 0
+    for wid in ids:
+        freed += con.execute(
+            "UPDATE batches SET state='pending', worker_id=NULL, lease_until=NULL "
+            "WHERE worker_id=? AND state='leased'", (wid,)).rowcount
+        removed += con.execute("DELETE FROM workers WHERE worker_id=?", (wid,)).rowcount
+    con.commit()
+    print(f"removed {removed} worker(s): {', '.join(ids)}"
+          + (f"; requeued {freed} leased batch(es)" if freed else ""))
+
+
 def cmd_job_remove(args):
     con = db()
     leased = con.execute("SELECT COUNT(*) n FROM batches WHERE job_id=? AND state='leased'",
@@ -282,6 +309,10 @@ def main():
     p = sub.add_parser("job-remove"); p.add_argument("id"); p.add_argument("--force", action="store_true")
     p.set_defaults(fn=cmd_job_remove)
     p = sub.add_parser("requeue"); p.add_argument("batch_id", type=int); p.set_defaults(fn=cmd_requeue)
+    p = sub.add_parser("worker-remove")
+    p.add_argument("worker_id", nargs="*", help="worker ids to remove")
+    p.add_argument("--all-offline", action="store_true", help="remove every offline/stale (>120s) worker")
+    p.set_defaults(fn=cmd_worker_remove)
     p = sub.add_parser("hits-stats"); p.set_defaults(fn=cmd_hits_stats)
     p = sub.add_parser("hits-export"); p.add_argument("--out"); p.set_defaults(fn=cmd_hits_export)
 
