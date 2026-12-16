@@ -1,0 +1,23 @@
+# fleet-server on a docker host (VPS pattern per ~/reverse-proxy conventions):
+#   - container_name = Caddy target (fleet-server:8377 over mcp-shared)
+#   - NO published ports (Caddy reaches it over the shared network)
+#   - restart: unless-stopped
+# Host layout expected:
+#   ~/gpu-fleet-server/{docker-compose.yml,Dockerfile,fleet_*.py}
+#   ~/gpu-fleet-server/data/{target_db.bin,row_offsets.bin,bip39-english.txt[,funded_by_address.tsv]}
+#   ~/gpu-fleet-server/state/  (fleet.db, token, hits/, image/ — copied from the old server or recreated)
+services:
+  fleet-server:
+    build: .
+    container_name: fleet-server
+    restart: unless-stopped
+    volumes:
+      - ./data:/data:ro
+      - ./state:/state
+    command: ["--data-dir", "/data", "--wordlist", "/data/bip39-english.txt", "--state-dir", "/state", "--port", "8377"]
+    networks:
+      - mcp-shared
+
+networks:
+  mcp-shared:
+    external: true

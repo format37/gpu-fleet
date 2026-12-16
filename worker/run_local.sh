@@ -13,7 +13,10 @@ cd "$(dirname "$0")"
 FLEET_DIR=$(cd .. && pwd)
 PORT=${FLEET_PORT:-8377}
 IMAGE=${FLEET_IMAGE:-format37/gpufleet:latest}
-TOKEN_FILE=$FLEET_DIR/server/state/token
+# default: server on this machine; override to point workers at a VPS-hosted server:
+#   FLEET_SERVER_URL=https://fleet.latentstate.dev FLEET_TOKEN_HOST=/path/to/token ./run_local.sh restart 0 1 2
+SERVER_URL=${FLEET_SERVER_URL:-http://host.docker.internal:$PORT}
+TOKEN_FILE=${FLEET_TOKEN_HOST:-$FLEET_DIR/server/state/token}
 CACHE_ROOT=$FLEET_DIR/worker/cache
 
 cmd_build() {
@@ -34,7 +37,7 @@ run_one() {
         --add-host host.docker.internal:host-gateway \
         -e NVIDIA_VISIBLE_DEVICES="$idx" \
         -e FLEET_DEVICE=0 \
-        -e FLEET_SERVER="http://host.docker.internal:$PORT" \
+        -e FLEET_SERVER="$SERVER_URL" \
         -e FLEET_WORKER_ID="$name" \
         -e FLEET_WIPE_HITS=0 \
         -v "$TOKEN_FILE:/run/secrets/fleet_token:ro" \
