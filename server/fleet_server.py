@@ -23,12 +23,64 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fleet_common as fc
 
 LOG = lambda *a: print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
+
+# Static, self-contained stats page (GET /stats). No data server-side: the JS
+# fetches /v1/status with a token kept in localStorage (or ?token= once in the
+# URL). Keyless by construction — /v1/status carries counts/rates only.
+STATS_HTML = """<!doctype html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>gpu-fleet</title>
+<style>
+body{font:14px/1.45 system-ui,sans-serif;background:#111;color:#ddd;margin:1.2em}
+h1{font-size:1.2em;margin:0 0 .6em}h2{font-size:1em;margin:.9em 0 .3em;color:#9cf}
+table{border-collapse:collapse;width:100%}td,th{padding:3px 8px;border-bottom:1px solid #2a2a2a;text-align:left;white-space:nowrap}
+th{color:#888;font-weight:600}.hits{color:#fd3;font-weight:700}.muted{color:#666}
+#err{color:#f77}#tok input{background:#222;color:#ddd;border:1px solid #444;padding:4px}
+button{background:#246;color:#eef;border:0;padding:4px 10px;cursor:pointer}
+</style></head><body>
+<h1>gpu-fleet <span class=muted id=age></span></h1>
+<div id=tok>token: <input id=ti type=password placeholder="paste fleet token"><button onclick="saveTok()">save</button></div>
+<div id=err></div><div id=summary class=muted></div>
+<div id=jobs></div><div id=workers></div>
+<p class=muted><button onclick="load()">refresh</button> · auto-refreshes every 30 s · keys never appear here (counts only)</p>
+<script>
+const $=id=>document.getElementById(id);
+function saveTok(){localStorage.fleet_token=$.ti.value.trim();location.search='';load();}
+(function(){const q=new URLSearchParams(location.search).get('token');
+ if(q){localStorage.fleet_token=q;history.replaceState({},'','/stats');}
+ $.ti.value=localStorage.fleet_token||'';})();
+function fmtEta(s){if(s==null)return'-';s=Math.round(s);if(s<=0)return'now';
+ const d=Math.floor(s/86400);s-=d*86400;const h=Math.floor(s/3600);s-=h*3600;
+ return (d?d+'d':'')+(h?h+'h':'')+(!d&&!h?Math.floor(s/60)+'m':'');}
+function row(cells){return '<tr>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';}
+async function load(){
+ $('err').textContent='';
+ const t=localStorage.fleet_token;
+ if(!t){$('summary').textContent='';$('jobs').innerHTML=$('workers').innerHTML='';return;}
+ try{
+  const r=await fetch('/v1/status?token='+encodeURIComponent(t));
+  if(!r.ok){$('err').textContent='HTTP '+r.status+(r.status===401?' — token rejected (regenerate with fleetctl token)':'');return;}
+  const s=await r.json();
+  $('age').textContent='· updated '+new Date().toLocaleTimeString();
+  $('summary').textContent='aggregate '+Math.round(s.aggregate_rate_cand_s||0).toLocaleString()+' cand/s · server time '+new Date(s.time*1000).toLocaleTimeString();
+  $('jobs').innerHTML='<h2>jobs</h2><table><tr><th>id</th><th>state</th><th>batches done/total</th><th>%</th><th>hits</th><th>ETA</th></tr>'+
+   (s.jobs||[]).map(j=>{const p=j.progress||{},tot=Object.values(p).reduce((a,b)=>a+b,0)||1;
+    return row([j.job_id,j.state,(p.done||0)+'/'+tot,(100*(p.done||0)/tot).toFixed(2)+'%',
+     '<span class=hits>'+(j.hits_records||0)+'</span>',fmtEta(j.eta_s)]);}).join('')+'</table>';
+  $('workers').innerHTML='<h2>workers ('+(s.workers||[]).filter(w=>w.state==='online').length+'/'+(s.workers||[]).length+' online)</h2><table><tr><th>id</th><th>status</th><th>batch</th><th>rate/s</th><th>VRAM free</th><th>gpu</th><th>seen</th></tr>'+
+   (s.workers||[]).map(w=>{let g='?';try{g=(JSON.parse(w.info_json||'{}').gpu_name||'?')}catch(e){}
+    return row([w.worker_id,w.status,w.current_batch||'-',Math.round(w.rate||0).toLocaleString(),
+     Math.round((w.free_vram||0)/1048576)+' MiB',g,Math.round((s.time-(w.last_seen||0)))+'s']);}).join('')+'</table>';
+ }catch(e){$('err').textContent=String(e);}
+}
+load();setInterval(load,30000);
+</script></body></html>"""
 
 
 class Fleet:
@@ -296,10 +348,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authed(self):
         auth = self.headers.get("Authorization", "")
-        if auth != "Bearer " + self.fleet.token:
-            self._json(401, {"error": "bad token"})
-            return False
-        return True
+        if auth == "Bearer " + self.fleet.token:
+            return True
+        # Browsers can't set Authorization headers: for GET/HEAD also accept
+        # ?token= (personal stats viewing from a phone). The token may then
+        # land in proxy access logs — accepted tradeoff for the /stats page;
+        # workers and all POSTs keep using the header.
+        if self.command in ("GET", "HEAD"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if (q.get("token") or [""])[0] == self.fleet.token:
+                return True
+        self._json(401, {"error": "bad token"})
+        return False
 
     # ---- routing ----
     def do_GET(self):
@@ -307,6 +367,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/v1/ping":
             return self._json(200, {"ok": True, "time": int(time.time())})
+        if path == "/stats":
+            return self._send(200, STATS_HTML.encode(), "text/html; charset=utf-8")
         if not self._authed():
             return
         if path == "/v1/manifest":
@@ -431,13 +493,14 @@ class Handler(BaseHTTPRequestHandler):
         with f.lock:
             jobs = [dict(r) for r in f.con.execute("SELECT * FROM jobs ORDER BY priority DESC, job_id")]
             workers = [dict(r) for r in f.con.execute("SELECT * FROM workers ORDER BY worker_id")]
-            agg = dict(f.con.execute(
-                "SELECT state, COUNT(*) n, COALESCE(SUM(count),0) c FROM batches GROUP BY state").fetchall())
+            # NB: dict(fetchall()) blew up (3-column rows) — /v1/status 500'd
+            # until 2026-12-16; nobody had ever called it.
+            agg = {r["state"]: (r["n"], r["c"]) for r in f.con.execute(
+                "SELECT state, COUNT(*) n, COALESCE(SUM(count),0) c FROM batches GROUP BY state")}
             rate = sum(w["rate"] or 0 for w in workers
                        if w["status"] == "working" and now - (w["last_seen"] or 0) < 120)
         out = {"time": now, "jobs": [], "workers": workers,
-               "batches": {k: {"n": v["n"], "candidates": v["c"]} for k, v in
-                           ((r["state"], r) for r in agg)},
+               "batches": {k: {"n": v[0], "candidates": v[1]} for k, v in agg.items()},
                "aggregate_rate_cand_s": rate}
         for j in jobs:
             prog, cand = fc.job_progress(f.con, j["job_id"])
@@ -446,7 +509,11 @@ class Handler(BaseHTTPRequestHandler):
                 "job_id": j["job_id"], "mode": j["mode"], "state": j["state"],
                 "space": [j["start"], j["count"]], "batch_size": j["batch_size"],
                 "progress": prog, "candidates": cand,
+                "hits_records": f.con.execute(
+                    "SELECT COALESCE(SUM(hits_records),0) FROM batches WHERE job_id=?",
+                    (j["job_id"],)).fetchone()[0],
                 "eta_s": (remaining / rate) if (rate > 0 and remaining) else None})
+        out["hits_total"] = sum(j["hits_records"] for j in out["jobs"])
         return out
 
 

@@ -141,5 +141,13 @@ straddling-batch `--resume-to` makes checkpoint import exact (no rework).
   only for a self-hosted dev server. Inside the server container always run
   `fleetctl.py` with `-e FLEET_STATE_DIR=/state` and pass `hits-export --out`
   under `/state` (the in-image default path is ephemeral).
+- Watching online: **https://gpu.latentstate.dev/stats** — auto-refreshing page,
+  paste the token once (kept in browser localStorage; `?token=` also accepted on
+  GETs, which can land it in proxy access logs). Raw JSON: `/v1/status`
+  (Bearer header; now includes per-job `hits_records` + `hits_total`).
+  `ops/notify_hits.py` polls that endpoint from pc and Telegram-pings (KEYLESS —
+  counts/progress only) when the server-side hit total grows; arm with
+  `nohup python3 ops/notify_hits.py >> ops/notify_hits.log 2>&1 &`
+  (`--once` = single cycle, `--test-msg` = delivery test).
 - Rebuild the image after editing `worker.py` or the binary; `run_local.sh
   restart <idx>` picks it up. VPS image transfer: `docs/vps.md`.
