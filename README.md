@@ -155,8 +155,13 @@ requeues automatically — workers are fully dynamic, start/stop anytime.
 For a VPS with **no Docker** (just the NVIDIA driver). `worker.py` is pure Python
 stdlib and only drives the prebuilt `enum` binary — no CUDA toolkit, no `pip`, no
 build step. The `enum` binary **is committed** (`worker/enum`, fat multi-arch
-sm_61…sm_90 + PTX), so a plain `git clone` has everything the worker needs; the
-3 data files download from the server automatically on first run.
+sm_61…sm_90 + PTX), so a plain `git clone` has everything the worker needs.
+
+`start` first fetches the 3 data files **once** (resumable `curl`) into a shared
+`$CACHE_ROOT/data` dir, then points every worker at it via `FLEET_DATA_DIR` — so a
+multi-GPU box downloads ~540 MB once, not once per GPU (matters on a tight uplink).
+If `curl`/the manifest is unavailable it falls back to each worker downloading its
+own copy. Override the shared location with `FLEET_DATA_DIR=/path`.
 
 **Prerequisites on the new machine**: `python3`, `nvidia-smi` + the NVIDIA driver.
 That's all (the CUDA runtime is statically linked into `enum`; `libcuda` comes
